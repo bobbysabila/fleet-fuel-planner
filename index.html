@@ -199,6 +199,9 @@ dialog::backdrop{background:rgba(8,12,20,.55);backdrop-filter:blur(3px)}
 .gscroll{overflow-x:auto}.sh3{margin:16px 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pars{display:grid;gap:2px}.par{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,2fr) auto;gap:10px;align-items:center;padding:5px 0;font-size:.88rem}.pl2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pl2 .sdot{margin-right:6px;vertical-align:-1px}.ptr{display:block;height:10px;background:var(--tint);border-radius:999px;overflow:hidden}.ptr i{display:block;height:100%;border-radius:999px}.pv{color:var(--mut);white-space:nowrap}
 .clg{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}.cl{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--tint);min-width:0}.cl b{display:block;white-space:nowrap}.cl .sub{white-space:nowrap}
+.sub.op{display:block;color:var(--mut)}.sub.op .opi{vertical-align:-1px;margin-right:4px}.sub.op i{font-style:italic;opacity:.8}
+#opDlg{width:min(94vw,580px)}#opL{max-height:56vh;overflow:auto;margin:12px 0}.opr{padding:10px 0;border-bottom:1px solid var(--line)}.oph{display:flex;align-items:center;gap:8px;margin-bottom:6px;min-width:0}.oph b{white-space:nowrap}.oph .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.opf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.opf.one{grid-template-columns:minmax(0,1fr)}@media (max-width:520px){.opf{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:340px){.asr{gap:6px}.asr .mic{display:none}.asr .sub{display:none}}
 </style>
 </head>
 <body>
@@ -338,6 +341,12 @@ dialog::backdrop{background:rgba(8,12,20,.55);backdrop-filter:blur(3px)}
   </div>
 </section>
 <p class="foot"><button class="lnk" id="reset">Reset all saved data</button></p>
+<dialog id="opDlg" aria-labelledby="opT"><div class="dlg">
+  <h2 id="opT">Operator and location</h2><p class="mut" id="opS"></p>
+  <div id="opL"></div>
+  <div class="dact"><button class="btn" id="opSkip" type="button">Skip for now</button><button class="btn hi" id="opOk" type="button">Save</button></div>
+</div></dialog>
+<datalist id="opList"></datalist><datalist id="locList"></datalist><datalist id="dumpList"></datalist>
 <dialog id="stDlg" aria-labelledby="pkT"><div class="dlg">
   <div class="dh"><h2 id="pkT">Change status</h2><p class="mut" id="pkS"></p><input id="pkQ" type="search" placeholder="Search code or description" aria-label="Search status codes" style="margin-top:10px"></div>
   <div id="pkL"></div>
@@ -761,11 +770,22 @@ function newRec(d,s){S.shifts=S.shifts||{};const r={date:d,shift:s,start:NOWF(),
 const unitOf=(r,id)=>r.units[id]||(r.units[id]={ev:[],exc:null,asg:[]});
 const lastEv=(r,id)=>{const u=r.units[id];return u&&u.ev.length?u.ev[u.ev.length-1]:null;};
 const onShift=(r,id)=>{const e=lastEv(r,id);return!!e&&e.c!==0;};
-function setStatus(r,id,code,t){const u=unitOf(r,id),e=lastEv(r,id);if(e&&e.c===code)return;u.ev.push({t:t||NOWF(),c:code});}
-function addUnit(r,id){if(!onShift(r,id))setStatus(r,id,100);}
+const PRESTART_MIN=30,CODE_PRESTART=235,CODE_STANDBY=302;
+let ADDQ=[],AUTOQ=new Set();
+const curOf=(u,k)=>{const a=u&&u[k];return a&&a.length?a[a.length-1].n:"";};
+const opOf=(r,id)=>curOf(r.units[id],"op"),locOf=(r,id)=>curOf(r.units[id],"loc"),dumpOf=(r,id)=>curOf(r.units[id],"dump");
+/* an excavator that is not Ready stops its trucks: assigned trucks that are Ready go to WAIT DIG UNIT, and come back when it is Ready again */
+function cascade(r,exc,from,to){const was=!!CODE[from]&&CODE[from].cat==="OT",is=!!CODE[to]&&CODE[to].cat==="OT";
+  if(was&&!is)trucksOf(r,exc).forEach(tk=>{const e=lastEv(r,tk);if(e&&CODE[e.c].cat==="OT"){setStatus(r,tk,204,null,true,e.c);AUTOQ.add(tk);}});
+  else if(!was&&is)trucksOf(r,exc).forEach(tk=>{const e=lastEv(r,tk);if(e&&e.a&&e.c===204){setStatus(r,tk,e.p||100,null,true);AUTOQ.add(tk);}});}
+function setStatus(r,id,code,t,nc,prev){const u=unitOf(r,id),e=lastEv(r,id);if(e&&e.c===code)return false;const ev={t:t||NOWF(),c:code};if(prev!=null){ev.a=1;ev.p=prev;}u.ev.push(ev);if(!nc&&code!==0&&typeIs(id,"D"))cascade(r,id,e?e.c:0,code);return true;}
+/* new machines start on PRE-START CHECK (Delay) at the start of a shift, otherwise on NOT REQUIRED (Standby) until dispatch puts them to work */
+const addCode=r=>NOWF()-r.start<PRESTART_MIN*60000?CODE_PRESTART:CODE_STANDBY;
+function addUnit(r,id){if(onShift(r,id))return false;setStatus(r,id,addCode(r),null,true);ADDQ.push(id);return true;}
 function unassign(r,id){const u=r.units[id];if(u&&u.exc){u.exc=null;u.asg.push({t:NOWF(),e:null});}}
 function removeUnit(r,id){const u=r.units[id];if(!u||!onShift(r,id))return;setStatus(r,id,0);unassign(r,id);Object.keys(r.units).forEach(k=>{if(r.units[k].exc===id)unassign(r,k);});}
-function assign(r,truck,exc){addUnit(r,truck);const u=unitOf(r,truck);if(u.exc===exc)return;u.exc=exc;u.asg.push({t:NOWF(),e:exc});}
+function assign(r,truck,exc){addUnit(r,truck);const u=unitOf(r,truck);if(u.exc!==exc){u.exc=exc;u.asg.push({t:NOWF(),e:exc});}
+  const ee=lastEv(r,exc),te=lastEv(r,truck);if(ee&&te&&CODE[ee.c].cat!=="OT"&&CODE[te.c].cat==="OT"){setStatus(r,truck,204,null,true,te.c);AUTOQ.add(truck);}}
 const recEnd=r=>r.end||NOWF();
 const typeIs=(id,k)=>{const m=byId(id);return!!m&&TL[typeOf(m)]===k;};
 const unitsOn=r=>Object.keys(r.units).filter(id=>byId(id)&&onShift(r,id));
@@ -773,14 +793,14 @@ const excOn=r=>unitsOn(r).filter(id=>typeIs(id,"D")).sort();
 const trucksOf=(r,exc)=>unitsOn(r).filter(id=>r.units[id].exc===exc).sort();
 const typeRank=id=>{const m=byId(id);return m?TYPES.indexOf(typeOf(m)):99;};
 const allUnits=r=>Object.keys(r.units).filter(id=>byId(id)&&r.units[id].ev.length).sort((a,b)=>typeRank(a)-typeRank(b)||a.localeCompare(b,undefined,{numeric:true}));
-function segs(r,id){const u=r.units[id];if(!u)return[];const out=[],end=recEnd(r);for(let i=0;i<u.ev.length;i++){const e=u.ev[i];if(e.c===0||!CODE[e.c])continue;const to=Math.min(i+1<u.ev.length?u.ev[i+1].t:end,Math.max(end,e.t));if(to>e.t)out.push({from:e.t,to,c:e.c});}return out;}
+function segs(r,id){const u=r.units[id];if(!u)return[];const out=[],end=recEnd(r);for(let i=0;i<u.ev.length;i++){const e=u.ev[i];if(e.c===0||!CODE[e.c])continue;const to=Math.min(i+1<u.ev.length?u.ev[i+1].t:end,Math.max(end,e.t));if(to>e.t)out.push({from:e.t,to,c:e.c,a:e.a});}return out;}
 function totals(r,id){const T={ms:0,cat:{OT:0,OD:0,DS:0,SB:0,BLO:0,BL:0,PL:0},code:{}};segs(r,id).forEach(s=>{const d=s.to-s.from,o=CODE[s.c];T.ms+=d;T.cat[o.cat]+=d;T.code[s.c]=(T.code[s.c]||0)+d;});return T;}
 function metrics(T){const op=T.cat.OT+T.cat.OD,os=T.cat.SB+T.cat.DS,dn=T.cat.BLO+T.cat.BL+T.cat.PL,av=op+os;return{ot:T.cat.OT,od:T.cat.OD,os,dn,op,total:T.ms,avail:T.ms?av/T.ms:0,util:av?op/av:0,prod:T.ms?T.cat.OT/T.ms:0};}
 function shiftModel(r){
   const ids=allUnits(r),agg={ms:0,cat:{OT:0,OD:0,DS:0,SB:0,BLO:0,BL:0,PL:0},code:{}};
   const units=ids.map(id=>{const m=byId(id),T=totals(r,id),M=metrics(T),u=r.units[id],last=[...u.asg].reverse().find(a=>a.e)||null;
     agg.ms+=T.ms;CAT_ORDER.forEach(c=>agg.cat[c]+=T.cat[c]);Object.entries(T.code).forEach(([k,v])=>agg.code[k]=(agg.code[k]||0)+v);
-    return{id,m,type:typeOf(m),exc:u.exc||(last&&last.e)||"",T,M,fuel:M.op/HRS*rateOf(m)};});
+    return{id,m,type:typeOf(m),exc:u.exc||(last&&last.e)||"",ops:[...new Set((u.op||[]).map(x=>x.n))],place:TL[typeOf(m)]==="T"?curOf(u,"dump"):curOf(u,"loc"),T,M,fuel:M.op/HRS*rateOf(m)};});
   const top=Object.entries(agg.code).filter(([k])=>CODE[k].cat!=="OT").map(([k,v])=>({code:+k,d:CODE[k].d,cat:CODE[k].cat,ms:v})).sort((a,b)=>b.ms-a.ms).slice(0,8);
   const [ws,we]=shiftWin(r.date,r.shift);
   return{r,units,agg,K:metrics(agg),top,fuel:units.reduce((a,u)=>a+u.fuel,0),ws,we,per:dl(r.date,{weekday:"long",day:"numeric",month:"long",year:"numeric"})+" · "+NAME[r.shift]+" shift",win:clk(ws)+" to "+clk(we)};
@@ -795,7 +815,7 @@ function gantt(r,o={}){
   const grid=ticks.map(t=>`<i class="gg" style="left:${P(t)}%"></i>`).join("");
   let h=`<div class="gwrap"><div class="grow"><div></div><div class="gaxis">${ticks.map((t,i)=>`<span class="gt${i===0&&+P(t)<2?" f":i===ticks.length-1&&+P(t)>97?" l":""}" style="left:${P(t)}%">${clk(t)}</span>`).join("")}${o.live&&now>=a&&now<=b?`<span class="gnl" style="left:${P(now)}%">${clk(now)}</span>`:""}</div></div>`;
   ids.forEach(id=>{const m=byId(id),u=r.units[id],last=[...u.asg].reverse().find(x=>x.e),ex=u.exc||(last?last.e:"");
-    const sg=segs(r,id).map(s=>{const c=CODE[s.c],pc=s.to-s.from,col=CATS[c.cat].c;return`<span class="gs" style="left:${P(s.from)}%;width:${(pc/span*100).toFixed(3)}%;background:${col}" title="${esc(c.code+" "+c.d+" · "+CATS[c.cat].n+" ("+CATS[c.cat].tc+") · "+clk(s.from)+" to "+clk(s.to)+" · "+fmtDur(pc))}"><em>${esc(c.d)}</em></span>`;}).join("");
+    const sg=segs(r,id).map(s=>{const c=CODE[s.c],pc=s.to-s.from,col=CATS[c.cat].c;return`<span class="gs" style="left:${P(s.from)}%;width:${(pc/span*100).toFixed(3)}%;background:${col}" title="${esc(c.code+" "+c.d+" · "+CATS[c.cat].n+" ("+CATS[c.cat].tc+") · "+clk(s.from)+" to "+clk(s.to)+" · "+fmtDur(pc)+(s.a?" · set automatically (dig unit not ready)":""))}"><em>${esc(c.d)}</em></span>`;}).join("");
     h+=`<div class="grow"><div class="gl">${icon(typeOf(m))}<b>${esc(id)}</b>${ex?`<span class="gx">${esc(ex)}</span>`:""}</div><div class="gb">${r.start>a?`<i class="gpre" style="width:${P(r.start)}%"></i>`:""}${grid}${sg}${o.live&&now>=a&&now<=b?`<i class="gnow" style="left:${P(now)}%"></i>`:""}</div></div>`;});
   return h+`</div>`+legend(ids.length?r:null);
 }
@@ -809,8 +829,12 @@ const plannedIds=(d,s)=>{const p=S.plans[d];return p?S.fleet.filter(m=>st(m.id)!
 function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(toast._t);toast._t=setTimeout(()=>t.classList.remove("on"),3400);}
 function askC(title,text,ok){return new Promise(res=>{const d=$("#cfDlg");$("#cfT").textContent=title;$("#cfP").textContent=text;$("#cfOk").textContent=ok||"Confirm";d._res=res;d.showModal();});}
 function stBtn(r,id){const e=lastEv(r,id),o=CODE[e.c];return`<button class="stc" data-pick="${esc(id)}" title="${esc(o.code+" "+o.d+" ("+CATS[o.cat].n+", "+CATS[o.cat].tc+")")}"><i class="sdot" style="--c:${CATS[o.cat].c}"></i><span class="sl"><b>${o.code}</b> ${esc(o.d)}</span></button>`;}
+const PERSON='<svg class="opi" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="5" r="2.6"/><path d="M2.5 14c.4-3 2.7-4.4 5.5-4.4s5.1 1.4 5.5 4.4"/></svg>';
+function opLine(r,id){const T=TL[typeOf(byId(id))],op=opOf(r,id),pl=T==="T"?dumpOf(r,id):(T==="D"||T==="Z")?locOf(r,id):"";
+  return PERSON+(op?esc(op):"<i>No operator</i>")+(pl?" · "+(T==="T"?"→ ":"")+esc(pl):"");}
+function opPlain(r,id){const T=TL[typeOf(byId(id))],op=opOf(r,id),pl=T==="T"?dumpOf(r,id):(T==="D"||T==="Z")?locOf(r,id):"";return"Operator: "+(op||"not set")+(pl?(T==="T"?" · Dump location: ":" · Location: ")+pl:"");}
 function unitCard(r,id,edit,from){const m=byId(id),e=lastEv(r,id),o=CODE[e.c];
-  return`<div class="mc${edit?"":" ro"}" data-mid="${esc(id)}"${edit?` data-drag="${esc(id)}" data-from="${esc(from)}"`:""} style="--c:${CATS[o.cat].c}"><span class="grip" title="${edit?"Drag to move":""}">${edit?GRIP:""}</span><span class="mic">${icon(typeOf(m))}</span><div class="mi"><b>${esc(id)}</b><span class="sub">${esc(m.make)} ${esc(m.model)}</span></div>${stBtn(r,id)}<span class="tm"${r.end?"":` data-since="${e.t}"`}>${fmtDur((r.end||NOWF())-e.t)}</span><button class="mm" data-menu="${esc(id)}" aria-label="Actions for ${esc(id)}">${DOTS}</button></div>`;}
+  return`<div class="mc${edit?"":" ro"}" data-mid="${esc(id)}"${edit?` data-drag="${esc(id)}" data-from="${esc(from)}"`:""} style="--c:${CATS[o.cat].c}"><span class="grip" title="${edit?"Drag to move":""}">${edit?GRIP:""}</span><span class="mic">${icon(typeOf(m))}</span><div class="mi"><b>${esc(id)}</b><span class="sub">${esc(m.make)} ${esc(m.model)}</span><span class="sub op" title="${esc(opPlain(r,id))}">${opLine(r,id)}</span></div>${stBtn(r,id)}<span class="tm"${r.end?"":` data-since="${e.t}"`}>${fmtDur((r.end||NOWF())-e.t)}</span><button class="mm" data-menu="${esc(id)}" aria-label="Actions for ${esc(id)}">${DOTS}</button></div>`;}
 function excCard(r,id,edit){const e=lastEv(r,id),o=CODE[e.c],ts=trucksOf(r,id),prod=ts.filter(t=>CODE[lastEv(r,t).c].cat==="OT").length,q=ts.filter(t=>lastEv(r,t).c===204).length;
   return`<article class="exc" data-dz="exc:${esc(id)}" data-mid="${esc(id)}" style="--c:${CATS[o.cat].c}">${unitCard(r,id,edit,"ops")}<div class="trs">${ts.length?ts.map(t=>unitCard(r,t,edit,"exc:"+id)).join(""):`<p class="hint">${edit?"Drop haul trucks here, or right-click for options.":"No trucks were assigned."}</p>`}</div><footer class="exf"><span>${ts.length} truck${ts.length===1?"":"s"}</span><span>${prod} hauling</span><span class="${q?"warnt":""}">${q} waiting</span></footer></article>`;}
 function trayList(r,edit){const on=new Set(unitsOn(r)),plan=new Set(plannedIds(r.date,r.shift)),q=(DSP.tq||"").trim().toLowerCase();
@@ -842,10 +866,26 @@ function renderDisp(){renderBar();renderBoard();renderLive();renderSum();}
 
 /* ---------- start, end, reopen ---------- */
 function startShift(){const d=DSP.date,s=DSP.shift;let r=getRec(d,s);if(r&&r.state==="live")return;
-  if(r&&r.state==="closed"){const now=NOWF(),end=r.end;Object.keys(r.units).forEach(id=>{const e=lastEv(r,id);if(e&&e.c!==0){const c=e.c;setStatus(r,id,0,end);setStatus(r,id,c,now);}});r.end=null;r.state="live";save();toast("Shift reopened. The time while it was closed is left blank.");renderDisp();return;}
-  r=newRec(d,s);const ids=plannedIds(d,s);ids.forEach(id=>addUnit(r,id));save();toast(ids.length?"Shift started with "+ids.length+" planned machine"+(ids.length===1?"":"s")+".":"Shift started. Drag machines onto the board.");renderDisp();}
+  if(r&&r.state==="closed"){const now=NOWF(),end=r.end;Object.keys(r.units).forEach(id=>{const e=lastEv(r,id);if(e&&e.c!==0){const c=e.c;setStatus(r,id,0,end,true);setStatus(r,id,c,now,true);}});r.end=null;r.state="live";save();toast("Shift reopened. The time while it was closed is left blank.");renderDisp();return;}
+  r=newRec(d,s);const ids=plannedIds(d,s);ids.forEach(id=>addUnit(r,id));save();toast(ids.length?"Shift started with "+ids.length+" planned machine"+(ids.length===1?"":"s")+" on PRE-START CHECK.":"Shift started. Drag machines onto the board.");renderDisp();flushAdds();}
 async function endShift(){const r=dRec();if(!r||r.state!=="live")return;if(!await askC("End this shift?","All open statuses close at "+clk(NOWF())+". You can still reopen the shift later.","End shift"))return;r.end=NOWF();r.state="closed";save();toast("Shift ended. The summary is below.");renderDisp();}
-function addPlanned(){const r=dRec();if(!r||r.state!=="live")return;let n=0;plannedIds(r.date,r.shift).forEach(id=>{if(!onShift(r,id)){addUnit(r,id);n++;}});save();toast(n?n+" planned machine"+(n===1?"":"s")+" added.":"Every planned machine is already on the shift.");renderDisp();}
+function addPlanned(){const r=dRec();if(!r||r.state!=="live")return;let n=0;plannedIds(r.date,r.shift).forEach(id=>{if(!onShift(r,id)){addUnit(r,id);n++;}});save();toast(n?n+" planned machine"+(n===1?"":"s")+" added.":"Every planned machine is already on the shift.");renderDisp();flushAdds();}
+
+/* ---------- operator and location ---------- */
+let OPD={ids:[],mode:"add"};
+const uniq=a=>[...new Set(a.filter(Boolean))];
+function fillLists(){const mk=k=>uniq(S[k]||[]).slice(0,40).map(v=>`<option value="${esc(v)}">`).join("");$("#opList").innerHTML=mk("opNames");$("#locList").innerHTML=mk("locNames");$("#dumpList").innerHTML=mk("dumpNames");}
+function askDetails(ids,mode){const r=dRec();if(!r||r.state!=="live")return;ids=ids.filter(i=>onShift(r,i));if(!ids.length)return;OPD={ids,mode};fillLists();const swap=mode==="swap";
+  $("#opT").textContent=swap?(ids.length===1?"New operator for "+ids[0]:"New operators"):mode==="add"?(ids.length===1?"Operator and location":"Operators and locations"):"Operator and location";
+  $("#opS").textContent=swap?"Operator swap: enter the operator taking over. The previous operator stays in the shift record.":"Optional. Skip it now and add the details later from the machine's menu.";
+  $("#opL").innerHTML=ids.map(id=>{const m=byId(id),T=TL[typeOf(m)],lf=T==="D"||T==="Z"?"loc":T==="T"?"dump":"";
+    return`<div class="opr"><div class="oph"><span class="mic">${icon(typeOf(m))}</span><b>${esc(id)}</b><span class="sub">${esc(m.make)} ${esc(m.model)}</span></div><div class="opf${swap||!lf?" one":""}"><label>${swap?"New operator":"Operator name"}<input data-f="op" data-id="${esc(id)}" list="opList" autocomplete="off" value="${swap?"":esc(opOf(r,id))}" placeholder="${swap&&opOf(r,id)?"Replacing "+esc(opOf(r,id)):"Name"}"></label>${!swap&&lf?`<label>${lf==="dump"?"Dump location":"Location"}<input data-f="${lf}" data-id="${esc(id)}" list="${lf==="dump"?"dumpList":"locList"}" autocomplete="off" value="${esc(lf==="dump"?dumpOf(r,id):locOf(r,id))}" placeholder="${lf==="dump"?"e.g. crusher or waste dump":"e.g. bench or pit area"}"></label>`:""}</div></div>`;}).join("");
+  $("#opDlg").showModal();const f=$("#opL input");if(f)f.focus();}
+function applyDetails(){const r=dRec();if(!r||r.state!=="live")return;let n=0;
+  $$("#opL input").forEach(i=>{const v=i.value.trim();if(!v)return;const id=i.dataset.id,k=i.dataset.f,u=unitOf(r,id);u[k]=u[k]||[];if(curOf(u,k)!==v){u[k].push({t:NOWF(),n:v});n++;}
+    const lk=k==="op"?"opNames":k==="loc"?"locNames":"dumpNames";S[lk]=[v,...(S[lk]||[]).filter(x=>x!==v)].slice(0,40);});
+  save();$("#opDlg").close();if(n)toast("Details saved.");renderDisp();}
+function flushAdds(){const ids=uniq(ADDQ);ADDQ=[];if(ids.length)askDetails(ids,"add");}
 
 /* ---------- status picker ---------- */
 let PK={ids:[]};
@@ -862,7 +902,8 @@ function renderPicker(){const r=dRec(),q=$("#pkQ").value.trim().toLowerCase(),cu
   let h=rec.length?`<div class="pgh">Recent</div>`+rec.map(item).join(""):"";
   CAT_ORDER.forEach(c=>{const l=PK.list.filter(o=>o.cat===c&&f(o));if(!l.length)return;const open=q||["OT","OD","DS","SB","BLO"].includes(c);h+=`<details class="pg"${open?" open":""}><summary><i class="sdot" style="--c:${CATS[c].c}"></i><span>${catLabel(c)}</span><span class="chip">${l.length}</span></summary>${l.map(item).join("")}</details>`;});
   $("#pkL").innerHTML=h||`<p class="empty">No codes match "${esc(q)}".</p>`;}
-function applyCode(code){const r=dRec();if(!r||r.state!=="live")return;PK.ids.forEach(id=>setStatus(r,id,code));DSP.recent=[code,...DSP.recent.filter(c=>c!==code)].slice(0,6);save();$("#stDlg").close();toast((PK.ids.length===1?PK.ids[0]:PK.ids.length+" units")+": "+code+" "+CODE[code].d);renderDisp();}
+function applyCode(code){const r=dRec();if(!r||r.state!=="live")return;AUTOQ=new Set();const ids=[...PK.ids];ids.forEach(id=>setStatus(r,id,code));DSP.recent=[code,...DSP.recent.filter(c=>c!==code)].slice(0,6);save();$("#stDlg").close();
+  const auto=[...AUTOQ].filter(i=>!ids.includes(i)).length;toast((ids.length===1?ids[0]:ids.length+" units")+": "+code+" "+CODE[code].d+(auto?" · "+auto+" assigned truck"+(auto===1?"":"s")+" updated automatically":""));renderDisp();if(code===234)askDetails(ids,"swap");}
 
 /* ---------- assign trucks to an excavator ---------- */
 let AS={exc:""};
@@ -873,15 +914,15 @@ function openAssign(exc){const r=dRec();if(!r||r.state!=="live")return;AS={exc};
     return`<label class="asr"><input type="checkbox" value="${esc(id)}"${on&&u.exc===exc?" checked":""}><span class="mic">${icon(typeOf(m))}</span><b>${esc(id)}</b><span class="sub">${esc(m.make)} ${esc(m.model)}</span><span class="tg${on?"":" pl"}">${esc(where)}</span></label>`;}).join(""):`<p class="empty">There are no haul trucks available. Set a truck up on the Burn rates page first.</p>`;
   $("#asDlg").showModal();}
 function applyAssign(){const r=dRec();if(!r||r.state!=="live")return;const want=new Set([...$$("#asL input:checked")].map(i=>i.value));
-  trucksOf(r,AS.exc).forEach(t=>{if(!want.has(t))unassign(r,t);});want.forEach(t=>assign(r,t,AS.exc));save();$("#asDlg").close();toast(want.size+" truck"+(want.size===1?"":"s")+" assigned to "+AS.exc+".");renderDisp();}
+  trucksOf(r,AS.exc).forEach(t=>{if(!want.has(t))unassign(r,t);});want.forEach(t=>assign(r,t,AS.exc));save();$("#asDlg").close();toast(want.size+" truck"+(want.size===1?"":"s")+" assigned to "+AS.exc+".");renderDisp();flushAdds();}
 
 /* ---------- right-click / more menu ---------- */
 function openMenu(id,x,y){const r=dRec();if(!r||r.state!=="live"){toast(r?"This shift is closed. Reopen it to use dispatch actions.":"Start the shift to use dispatch actions.");return;}
   const m=byId(id);if(!m)return;const on=onShift(r,id),T=TL[typeOf(m)],u=r.units[id]||{},it=[];
-  const run=f=>()=>{f();save();renderDisp();};
+  const run=f=>()=>{f();save();renderDisp();flushAdds();};
   it.push({h:id+" · "+m.make+" "+m.model});
   if(!on){it.push({t:"Add to shift",a:run(()=>addUnit(r,id))});if(T==="T")excOn(r).forEach(e=>it.push({t:"Add and assign to "+e,a:run(()=>assign(r,id,e))}));}
-  else{it.push({t:"Change status…",a:()=>openPicker([id])});
+  else{it.push({t:"Change status…",a:()=>openPicker([id])});it.push({t:"Operator and location…",a:()=>askDetails([id],"edit")});
     if(T==="D"){it.push({t:"Assign haul trucks…",a:()=>openAssign(id)});it.push({t:"Set status for excavator and its trucks…",a:()=>openPicker([id,...trucksOf(r,id)])});}
     if(T==="T"){excOn(r).forEach(e=>it.push({t:(u.exc===e?"✓ Assigned to ":"Assign to ")+e,a:run(()=>assign(r,id,e))}));if(u.exc)it.push({t:"Unassign from "+u.exc,a:run(()=>unassign(r,id))});}
     it.push({t:"Remove from shift",a:run(()=>removeUnit(r,id)),d:1});}
@@ -895,7 +936,7 @@ function dropOn(el){const r=dRec();if(!r||r.state!=="live"||!DR)return;const id=
   if(z==="tray"){if(onShift(r,id)){removeUnit(r,id);toast(id+" removed from the shift.");}}
   else if(z==="ops"){if(!onShift(r,id)){addUnit(r,id);toast(id+" added to the shift.");}else if(from.startsWith("exc:")){unassign(r,id);toast(id+" unassigned.");}}
   else if(z.startsWith("exc:")){const ex=z.slice(4);if(T==="T"){assign(r,id,ex);toast(id+" assigned to "+ex+".");}else{if(!onShift(r,id))addUnit(r,id);toast("Only haul trucks can be assigned to an excavator.");}}
-  save();renderDisp();}
+  save();renderDisp();flushAdds();}
 document.addEventListener("pointerdown",e=>{if(e.button>0||!dEdit()||cur!=="disp")return;const g=e.target.closest("[data-drag]");if(!g)return;if(e.pointerType!=="mouse"&&!e.target.closest(".grip"))return;DR={id:g.dataset.drag,from:g.dataset.from||"",el:g,x:e.clientX,y:e.clientY,go:false};});
 document.addEventListener("pointermove",e=>{if(!DR)return;if(!DR.go){if(Math.hypot(e.clientX-DR.x,e.clientY-DR.y)<6)return;DR.go=true;const gh=DR.el.cloneNode(true);gh.classList.add("ghost");gh.style.width=Math.min(DR.el.offsetWidth,360)+"px";document.body.appendChild(gh);DR.gh=gh;DR.el.classList.add("dragsrc");document.body.classList.add("dragging");closeMenu();}
   DR.gh.style.left=(e.clientX+12)+"px";DR.gh.style.top=(e.clientY+8)+"px";DR.gh.style.display="none";const el=document.elementFromPoint(e.clientX,e.clientY);DR.gh.style.display="";const z=el&&el.closest("[data-dz]");
@@ -911,7 +952,7 @@ function sumHTML(r,key){
   const K=M.K,on=unitsOn(r).length,tot=M.top.reduce((a,t)=>a+t.ms,0)||1;
   return`<div class="rowh"><h2>Shift summary</h2><span class="chip">${esc(NAME[r.shift])} · ${esc(dl(r.date))}</span></div>
 <div class="kg kg4">${KPI("Units on shift",on+" of "+M.units.length,"now / ever on this shift")+KPI("Availability",pct1(K.avail),"time not down","var(--up)")+KPI("Utilisation",pct1(K.util),"operating ÷ available","#FFC000")+KPI("Production",pct1(K.prod),hh(K.ot)+" h in Ready (OT)","#92D050")}</div>
-<div class="scroll"><table><thead><tr><th>Unit</th><th>Type</th><th>Excavator</th><th class="n">Ready h</th><th class="n">Delay h</th><th class="n">Standby h</th><th class="n">Down h</th><th class="n">Avail.</th><th class="n">Util.</th><th class="n">Est. fuel (L)</th></tr></thead><tbody>${M.units.map(u=>`<tr><td><span class="inl">${icon(u.type)}<b>${esc(u.id)}</b></span></td><td>${esc(u.type)}</td><td>${esc(u.exc||"–")}</td><td class="n">${hh(u.M.ot)}</td><td class="n">${hh(u.M.od)}</td><td class="n">${hh(u.M.os)}</td><td class="n">${hh(u.M.dn)}</td><td class="n">${pct1(u.M.avail)}</td><td class="n">${pct1(u.M.util)}</td><td class="n">${fmt(u.fuel)}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="3">Fleet total</td><td class="n">${hh(K.ot)}</td><td class="n">${hh(K.od)}</td><td class="n">${hh(K.os)}</td><td class="n">${hh(K.dn)}</td><td class="n">${pct1(K.avail)}</td><td class="n">${pct1(K.util)}</td><td class="n">${fmt(M.fuel)}</td></tr></tfoot></table></div>
+<div class="scroll"><table><thead><tr><th>Unit</th><th>Type</th><th>Operator</th><th>Excavator</th><th>Location / dump</th><th class="n">Ready h</th><th class="n">Delay h</th><th class="n">Standby h</th><th class="n">Down h</th><th class="n">Avail.</th><th class="n">Util.</th><th class="n">Est. fuel (L)</th></tr></thead><tbody>${M.units.map(u=>`<tr><td><span class="inl">${icon(u.type)}<b>${esc(u.id)}</b></span></td><td>${esc(u.type)}</td><td>${esc(u.ops.join(" → ")||"–")}</td><td>${esc(u.exc||"–")}</td><td>${esc(u.place||"–")}</td><td class="n">${hh(u.M.ot)}</td><td class="n">${hh(u.M.od)}</td><td class="n">${hh(u.M.os)}</td><td class="n">${hh(u.M.dn)}</td><td class="n">${pct1(u.M.avail)}</td><td class="n">${pct1(u.M.util)}</td><td class="n">${fmt(u.fuel)}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="5">Fleet total</td><td class="n">${hh(K.ot)}</td><td class="n">${hh(K.od)}</td><td class="n">${hh(K.os)}</td><td class="n">${hh(K.dn)}</td><td class="n">${pct1(K.avail)}</td><td class="n">${pct1(K.util)}</td><td class="n">${fmt(M.fuel)}</td></tr></tfoot></table></div>
 <h3 class="sh3">Top delays and losses</h3>${M.top.length?`<div class="pars">${M.top.map(t=>`<div class="par"><span class="pl2"><i class="sdot" style="--c:${CATS[t.cat].c}"></i><b>${t.code}</b> ${esc(t.d)}</span><span class="ptr"><i style="width:${(t.ms/M.top[0].ms*100).toFixed(1)}%;background:${CATS[t.cat].c}"></i></span><span class="pv">${hh(t.ms)} h · ${pct1(t.ms/tot)}</span></div>`).join("")}</div>`:`<p class="empty">No delays recorded.</p>`}
 <p class="mut note">Availability is time not down (BLO, BL, PL). Utilisation is operating time (OT + OD) divided by operating plus standby time (OS), as in the standard time usage model. Estimated fuel counts operating time at each model's burn rate.</p>
 <div class="acts" style="--acw:190px"><button class="btn" data-sx="xlsx" data-rk="${esc(key)}">Download Excel</button><button class="btn hi" data-sx="pdf" data-rk="${esc(key)}">Download PDF</button><button class="btn" data-sx="act" data-rk="${esc(key)}">Send hours to Actuals</button></div>`;}
@@ -933,12 +974,14 @@ function makeSample(){
   const ids=S.fleet.filter(m=>st(m.id)!=="down").map(m=>m.id);if(!ids.length){toast("Add machines on the Burn rates page first.");return;}
   let d=ymd(new Date(NOWF())),s="day";for(let i=0;i<40;i++){if(!getRec(d,s))break;if(s==="day")s="night";else{s="day";d=addDays(d,-1);}}
   let seed=[...d].reduce((a,c)=>a*31+c.charCodeAt(0),7)+(s==="night"?5:0);const rnd=()=>(seed=(seed*1664525+1013904223)%4294967296)/4294967296,pick=a=>a[Math.floor(rnd()*a.length)];
+  const OPN=["J. Smith","A. Kila","T. Wari","M. Aiya","S. Boga","P. Nema","R. Kopi","D. Mara"],LOCN=["Pit East bench 1","Pit North bench 3","Pit South ramp"],DMPN=["Crusher 1","Waste dump A","Stockpile 2"];
   const [ws,we]=shiftWin(d,s),r={date:d,shift:s,start:ws,end:we,state:"closed",sample:true,units:{}},exs=ids.filter(i=>typeIs(i,"D")),min=60000;
   const DEL={T:[[204,5,20],[206,3,12],[212,8,14],[205,4,10],[230,12,18]],D:[[200,6,14],[201,8,16],[202,4,9],[205,5,12],[300,10,20]],Z:[[203,10,25],[209,4,8],[230,12,18]],G:[[208,10,20],[230,12,18]],R:[[211,15,25],[101,20,40],[102,8,14]],A:[[210,10,18],[230,12,18]]};
-  ids.forEach((id,i)=>{const T=TL[typeOf(byId(id))],u=unitOf(r,id);let t=ws;const push=(c,m)=>{u.ev.push({t,c});t=Math.min(we,t+m*min);};
+  ids.forEach((id,i)=>{const T=TL[typeOf(byId(id))],u=unitOf(r,id);u.op=[{t:ws,n:pick(OPN)}];if(T==="D"||T==="Z")u.loc=[{t:ws,n:pick(LOCN)}];if(T==="T")u.dump=[{t:ws,n:pick(DMPN)}];let t=ws;const push=(c,m)=>{u.ev.push({t,c});t=Math.min(we,t+m*min);};
     if(T==="T"&&exs.length){u.exc=exs[i%exs.length];u.asg.push({t:ws,e:u.exc});}
-    push(235,8+Math.round(rnd()*10));const brk=ws+(4+rnd()*1.5)*HRS;let crib=false,down=(i===3&&ids.length>6)?ws+(5+rnd()*2)*HRS:null;
+    push(235,8+Math.round(rnd()*10));const brk=ws+(4+rnd()*1.5)*HRS;let crib=false,swap=i%4===1?ws+(6+rnd()*1.2)*HRS:null,down=(i===3&&ids.length>6)?ws+(5+rnd()*2)*HRS:null;
     while(t<we-20*min){if(down&&t>=down){push(pick([411,500,510]),90+Math.round(rnd()*60));down=null;continue;}
+      if(swap&&t>=swap){const t1=t;push(234,10);u.op.push({t:t1,n:pick(OPN)});swap=false;continue;}
       if(!crib&&t>=brk){push(232,40);push(233,12);crib=true;continue;}
       push(100,35+Math.round(rnd()*55));if(t>=we-20*min)break;const d2=pick(DEL[T]||DEL.A);push(d2[0],d2[1]+Math.round(rnd()*(d2[2]-d2[1])));}
     u.ev.push({t:Math.min(t,we-20*min),c:231});});
@@ -1003,7 +1046,7 @@ function shiftPrintHTML(r,orient){
 <div class="kpis">${[["Units on shift",M.units.length+" units","started "+clk(r.start)+(r.end?", ended "+clk(r.end):"")],["Availability",pct1(K.avail),"time not down"],["Utilisation",pct1(K.util),"operating ÷ available"],["Production",pct1(K.prod),hh(K.ot)+" h Ready (OT)"]].map(([a,b,c])=>`<div class="kpi"><span>${a}</span><b>${b}</b><small>${c}</small></div>`).join("")}</div>
 <div class="sum">${e(sentence)}</div>
 <h2>Timeline</h2><div class="gp">${gantt(r,{})}</div>
-<h2>Units</h2><table><thead><tr><th>Unit</th><th>Type</th><th>Excavator</th><th class="n">Ready h</th><th class="n">Delay h</th><th class="n">Standby h</th><th class="n">Down h</th><th class="n">Avail.</th><th class="n">Util.</th><th class="n">Est. fuel (L)</th></tr></thead><tbody>${M.units.map(u=>`<tr><td>${icon(u.type)}<b>${e(u.id)}</b></td><td>${e(u.type)}</td><td>${e(u.exc||"–")}</td><td class="n">${hh(u.M.ot)}</td><td class="n">${hh(u.M.od)}</td><td class="n">${hh(u.M.os)}</td><td class="n">${hh(u.M.dn)}</td><td class="n">${pct1(u.M.avail)}</td><td class="n">${pct1(u.M.util)}</td><td class="n">${fmt(u.fuel)}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="3">Fleet total</td><td class="n">${hh(K.ot)}</td><td class="n">${hh(K.od)}</td><td class="n">${hh(K.os)}</td><td class="n">${hh(K.dn)}</td><td class="n">${pct1(K.avail)}</td><td class="n">${pct1(K.util)}</td><td class="n">${fmt(M.fuel)}</td></tr></tfoot></table>
+<h2>Units</h2><table><thead><tr><th>Unit</th><th>Type</th><th>Operator</th><th>Excavator</th><th>Location / dump</th><th class="n">Ready h</th><th class="n">Delay h</th><th class="n">Standby h</th><th class="n">Down h</th><th class="n">Avail.</th><th class="n">Util.</th><th class="n">Est. fuel (L)</th></tr></thead><tbody>${M.units.map(u=>`<tr><td>${icon(u.type)}<b>${e(u.id)}</b></td><td>${e(u.type)}</td><td>${e(u.ops.join(" → ")||"–")}</td><td>${e(u.exc||"–")}</td><td>${e(u.place||"–")}</td><td class="n">${hh(u.M.ot)}</td><td class="n">${hh(u.M.od)}</td><td class="n">${hh(u.M.os)}</td><td class="n">${hh(u.M.dn)}</td><td class="n">${pct1(u.M.avail)}</td><td class="n">${pct1(u.M.util)}</td><td class="n">${fmt(u.fuel)}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="5">Fleet total</td><td class="n">${hh(K.ot)}</td><td class="n">${hh(K.od)}</td><td class="n">${hh(K.os)}</td><td class="n">${hh(K.dn)}</td><td class="n">${pct1(K.avail)}</td><td class="n">${pct1(K.util)}</td><td class="n">${fmt(M.fuel)}</td></tr></tfoot></table>
 <h2>Top delays and losses</h2>${M.top.length?M.top.map(t=>`<div class="par"><span><i class="sdot" style="--c:${CATS[t.cat].c}"></i><b>${t.code}</b> ${e(t.d)}</span><span class="ptr"><i style="width:${(t.ms/M.top[0].ms*100).toFixed(1)}%;background:${CATS[t.cat].c}"></i></span><span class="pv">${hh(t.ms)} h · ${pct1(t.ms/tot)}</span></div>`).join(""):`<p class="note">No delays recorded.</p>`}
 <p class="note">Colours and codes follow the time usage model (TUM) in the OK Tedi Operations Metrics BoOK. Availability is time not down (BLO, BL, PL). Utilisation is operating time (OT + OD) divided by operating plus standby time (OS). Estimated fuel counts operating time at each model's burn rate.</p></body></html>`;}
 
@@ -1026,33 +1069,33 @@ function shiftXlsx(r){
   const M=shiftModel(r),K=M.K,{S:ST,xml}=xStyles(),INK="030407",MUT="5B6672",LINE="D7DDE2",HI="1558C9",TINT="F4F6F8",ZEB="F7F9FA",ln=["thin",LINE],ink=["medium",INK];
   const th=(h)=>ST({b:1,c:"FFFFFF",fill:"030407",bb:["medium","D4FF24"],h});
   /* sheet 1: summary */
-  const A=sheetB([14,14,16,12,12,12,12,13,13,14]),NC=10;
-  A.put(0,0,"Dispatch Shift Report",ST({sz:22,b:1}));A.fill(0,1,4,ST());A.mrg(0,0,4);A.put(0,5,APP,ST({b:1,sz:10,h:"right"}));A.fill(0,6,9,ST());A.mrg(0,5,9);A.hts[0]=34;
-  A.put(1,0,M.per+" · "+M.win,ST({c:MUT}));A.fill(1,1,4,ST());A.mrg(1,0,4);A.put(1,5,"Generated "+new Date().toLocaleString(undefined,{dateStyle:"long",timeStyle:"short"}),ST({sz:9,c:MUT,h:"right"}));A.fill(1,6,9,ST());A.mrg(1,5,9);
-  A.fill(2,0,9,ST({fill:HI}));A.hts[2]=4;A.hts[3]=8;
+  const A=sheetB([14,14,18,12,18,11,11,11,11,12,12,13]),NC=12;
+  A.put(0,0,"Dispatch Shift Report",ST({sz:22,b:1}));A.fill(0,1,4,ST());A.mrg(0,0,4);A.put(0,5,APP,ST({b:1,sz:10,h:"right"}));A.fill(0,6,11,ST());A.mrg(0,5,11);A.hts[0]=34;
+  A.put(1,0,M.per+" · "+M.win,ST({c:MUT}));A.fill(1,1,4,ST());A.mrg(1,0,4);A.put(1,5,"Generated "+new Date().toLocaleString(undefined,{dateStyle:"long",timeStyle:"short"}),ST({sz:9,c:MUT,h:"right"}));A.fill(1,6,11,ST());A.mrg(1,5,11);
+  A.fill(2,0,11,ST({fill:HI}));A.hts[2]=4;A.hts[3]=8;
   [["Units on shift",M.units.length+" units","started "+clk(r.start)+(r.end?", ended "+clk(r.end):"")],["Availability",pct1(K.avail),"time not down"],["Utilisation",pct1(K.util),"operating ÷ available"],["Production",pct1(K.prod),hh(K.ot)+" h Ready (OT)"]].forEach(([a,b,c],k)=>{const c0=k*2,wl=k?["thick","FFFFFF"]:null;
     A.put(4,c0,a,ST({sz:8,c:MUT,fill:TINT,bt:ink,bl:wl}));A.put(4,c0+1,null,ST({fill:TINT,bt:ink}));A.mrg(4,c0,c0+1);A.put(5,c0,b,ST({sz:15,b:1,fill:TINT,h:"left",bl:wl}));A.put(5,c0+1,null,ST({fill:TINT}));A.mrg(5,c0,c0+1);A.put(6,c0,c,ST({sz:8,c:MUT,fill:TINT,bl:wl}));A.put(6,c0+1,null,ST({fill:TINT}));A.mrg(6,c0,c0+1);});
   A.hts[5]=26;A.hts[7]=8;
   const txt="Availability was "+pct1(K.avail)+", utilisation "+pct1(K.util)+" and "+hh(K.ot)+" hours were spent in Ready (OT)."+(M.top[0]?" The largest loss was "+M.top[0].d+" ("+M.top[0].code+") at "+hh(M.top[0].ms)+" hours.":"")+" Estimated fuel at operating hours was "+fmt(M.fuel)+" L.";
-  A.put(8,0,txt,ST({fill:TINT,w:1,v:"top",bl:["thick",HI]}));A.fill(8,1,9,ST({fill:TINT}));A.mrg(8,0,9);A.hts[8]=34;A.hts[9]=8;
+  A.put(8,0,txt,ST({fill:TINT,w:1,v:"top",bl:["thick",HI]}));A.fill(8,1,11,ST({fill:TINT}));A.mrg(8,0,11);A.hts[8]=34;A.hts[9]=8;
   let rc=10;const sec=t=>{A.put(rc,0,t,ST({sz:11,b:1,bb:ink}));A.fill(rc,1,NC-1,ST({bb:ink}));A.mrg(rc,0,NC-1);A.hts[rc]=22;rc++;};
-  sec("Units");["Unit","Type","Excavator","Ready (h)","Delay (h)","Standby (h)","Down (h)","Availability","Utilisation","Est. fuel (L)"].forEach((h,i)=>A.put(rc,i,h,th(i>2?"right":"left")));rc++;
-  M.units.forEach((u,ri)=>{const o={bb:ln};if(ri%2)o.fill=ZEB;const row=[[u.id,{b:1}],[u.type,{}],[u.exc||"–",{}],[+(u.M.ot/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.od/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.os/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.dn/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[u.M.avail,{fmt:"0%",h:"right"}],[u.M.util,{fmt:"0%",h:"right"}],[Math.round(u.fuel),{fmt:"#,##0",h:"right"}]];row.forEach(([v,s],i)=>A.put(rc,i,v,ST({...o,...s})));rc++;});
-  const tt=[["Fleet total",{b:1}],["",{}],["",{}],[+(K.ot/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.od/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.os/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.dn/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[K.avail,{fmt:"0%",h:"right"}],[K.util,{fmt:"0%",h:"right"}],[Math.round(M.fuel),{fmt:"#,##0",h:"right"}]];
+  sec("Units");["Unit","Type","Operator","Excavator","Location / dump","Ready (h)","Delay (h)","Standby (h)","Down (h)","Availability","Utilisation","Est. fuel (L)"].forEach((h,i)=>A.put(rc,i,h,th(i>4?"right":"left")));rc++;
+  M.units.forEach((u,ri)=>{const o={bb:ln};if(ri%2)o.fill=ZEB;const row=[[u.id,{b:1}],[u.type,{}],[u.ops.join(" → ")||"–",{}],[u.exc||"–",{}],[u.place||"–",{}],[+(u.M.ot/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.od/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.os/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(u.M.dn/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[u.M.avail,{fmt:"0%",h:"right"}],[u.M.util,{fmt:"0%",h:"right"}],[Math.round(u.fuel),{fmt:"#,##0",h:"right"}]];row.forEach(([v,s],i)=>A.put(rc,i,v,ST({...o,...s})));rc++;});
+  const tt=[["Fleet total",{b:1}],["",{}],["",{}],["",{}],["",{}],[+(K.ot/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.od/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.os/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[+(K.dn/HRS).toFixed(2),{fmt:"0.0",h:"right"}],[K.avail,{fmt:"0%",h:"right"}],[K.util,{fmt:"0%",h:"right"}],[Math.round(M.fuel),{fmt:"#,##0",h:"right"}]];
   tt.forEach(([v,s],i)=>A.put(rc,i,v,ST({b:1,bt:ink,...s})));rc++;A.hts[rc]=10;rc++;
   sec("Top delays and losses");[["Code",0],["Category",0],["Description",0],null,null,["Hours",1],["Share",1]].forEach((h,i)=>{if(h)A.put(rc,i,h[0],th(h[1]?"right":"left"));});A.fill(rc,3,4,th("left"));A.mrg(rc,2,4);rc++;
   const tot=M.top.reduce((a,t)=>a+t.ms,0)||1;M.top.forEach((t,ri)=>{const o={bb:ln};A.put(rc,0,t.code,ST({...o,b:1,fill:CATS[t.cat].c.slice(1)}));A.put(rc,1,CATS[t.cat].n+" ("+CATS[t.cat].tc+")",ST(o));A.put(rc,2,t.d,ST(o));A.fill(rc,3,4,ST(o));A.mrg(rc,2,4);A.put(rc,5,+(t.ms/HRS).toFixed(2),ST({...o,fmt:"0.0",h:"right"}));A.put(rc,6,t.ms/tot,ST({...o,fmt:"0%",h:"right"}));rc++;});
   A.hts[rc]=10;rc++;A.put(rc,0,"Availability is time not down (BLO, BL, PL). Utilisation is operating time (OT + OD) divided by operating plus standby time (OS). Estimated fuel counts operating time at each model's burn rate. Colours and codes follow the TUM in the OK Tedi Operations Metrics BoOK.",ST({sz:8,c:MUT,w:1,v:"top"}));A.fill(rc,1,NC-1,ST());A.mrg(rc,0,NC-1);A.hts[rc]=32;
   /* sheet 2: timeline grid, one column per 15 minutes */
-  const [ws0]=shiftWin(r.date,r.shift),end=recEnd(r),a0=Math.min(ws0,r.start),b0=Math.max(shiftWin(r.date,r.shift)[1],end),SL=15*60000,NS=Math.max(1,Math.ceil((b0-a0)/SL)),wd=[14,12,12];for(let i=0;i<NS;i++)wd.push(3.4);
+  const [ws0]=shiftWin(r.date,r.shift),end=recEnd(r),a0=Math.min(ws0,r.start),b0=Math.max(shiftWin(r.date,r.shift)[1],end),SL=15*60000,NS=Math.max(1,Math.ceil((b0-a0)/SL)),wd=[14,12,18,12];for(let i=0;i<NS;i++)wd.push(3.4);
   const B=sheetB(wd);B.put(0,0,"Shift timeline",ST({sz:18,b:1}));B.fill(0,1,12,ST());B.mrg(0,0,12);B.hts[0]=30;B.put(1,0,M.per+" · each column is 15 minutes",ST({c:MUT}));B.fill(1,1,12,ST());B.mrg(1,0,12);
-  ["Unit","Type","Excavator"].forEach((h,i)=>B.put(3,i,h,th("left")));
-  const d0=new Date(a0);d0.setMinutes(0,0,0);for(let c=0;c<NS;c+=1){const t=a0+c*SL;if(new Date(t).getMinutes()===0||c===0){let c1=c;while(c1+1<NS&&new Date(a0+(c1+1)*SL).getMinutes()!==0)c1++;B.put(3,3+c,clk(t),ST({b:1,sz:8,c:"FFFFFF",fill:"030407",h:"left",bb:["medium","D4FF24"]}));for(let k=c+1;k<=c1;k++)B.put(3,3+k,null,ST({fill:"030407",bb:["medium","D4FF24"]}));if(c1>c)B.mrg(3,3+c,3+c1);}}
+  ["Unit","Type","Operator","Excavator"].forEach((h,i)=>B.put(3,i,h,th("left")));
+  const d0=new Date(a0);d0.setMinutes(0,0,0);for(let c=0;c<NS;c+=1){const t=a0+c*SL;if(new Date(t).getMinutes()===0||c===0){let c1=c;while(c1+1<NS&&new Date(a0+(c1+1)*SL).getMinutes()!==0)c1++;B.put(3,4+c,clk(t),ST({b:1,sz:8,c:"FFFFFF",fill:"030407",h:"left",bb:["medium","D4FF24"]}));for(let k=c+1;k<=c1;k++)B.put(3,4+k,null,ST({fill:"030407",bb:["medium","D4FF24"]}));if(c1>c)B.mrg(3,4+c,4+c1);}}
   let row=4;const used=new Set();
-  M.units.forEach(u=>{B.put(row,0,u.id,ST({b:1,bb:ln}));B.put(row,1,u.type,ST({bb:ln}));B.put(row,2,u.exc||"–",ST({bb:ln}));B.hts[row]=22;
+  M.units.forEach(u=>{B.put(row,0,u.id,ST({b:1,bb:ln}));B.put(row,1,u.type,ST({bb:ln}));B.put(row,2,u.ops.join(" → ")||"–",ST({bb:ln}));B.put(row,3,u.exc||"–",ST({bb:ln}));B.hts[row]=22;
     const sg=segs(r,u.id),slot=[];for(let c=0;c<NS;c++){const s0=a0+c*SL,s1=s0+SL;let best=null,bo=0;sg.forEach(g=>{const o=Math.min(g.to,s1)-Math.max(g.from,s0);if(o>bo){bo=o;best=g.c;}});slot.push(best);}
     for(let c=0;c<NS;){let c1=c;while(c1+1<NS&&slot[c1+1]===slot[c])c1++;const code=slot[c],len=c1-c+1;
-      if(code==null){for(let k=c;k<=c1;k++)B.put(row,3+k,null,ST({fill:TINT}));}else{used.add(code);const o=CODE[code],txt=len>=5?o.d:len>=2?String(code):"";B.put(row,3+c,txt,ST({sz:7,c:"10151C",b:1,fill:CATS[o.cat].c.slice(1),bl:["thin","FFFFFF"],h:"left"}));for(let k=c+1;k<=c1;k++)B.put(row,3+k,null,ST({fill:CATS[o.cat].c.slice(1),bl:["thin","FFFFFF"]}));if(len>1)B.mrg(row,3+c,3+c1);}
+      if(code==null){for(let k=c;k<=c1;k++)B.put(row,4+k,null,ST({fill:TINT}));}else{used.add(code);const o=CODE[code],txt=len>=5?o.d:len>=2?String(code):"";B.put(row,4+c,txt,ST({sz:7,c:"10151C",b:1,fill:CATS[o.cat].c.slice(1),bl:["thin","FFFFFF"],h:"left"}));for(let k=c+1;k<=c1;k++)B.put(row,4+k,null,ST({fill:CATS[o.cat].c.slice(1),bl:["thin","FFFFFF"]}));if(len>1)B.mrg(row,4+c,4+c1);}
       c=c1+1;}
     row++;});
   row++;B.put(row,0,"Legend",ST({sz:11,b:1,bb:ink}));B.fill(row,1,12,ST({bb:ink}));B.mrg(row,0,12);row++;
@@ -1253,10 +1296,11 @@ $("#dStart").onchange=e=>{S.dayStart=+e.target.value;save();renderDisp();};
 $("#dStartBtn").onclick=startShift;$("#dEndBtn").onclick=endShift;$("#dPlanBtn").onclick=addPlanned;
 $("#dAllBtn").onclick=()=>{const r=dRec();if(r)openPicker(unitsOn(r));};
 $("#pkQ").oninput=renderPicker;$("#pkL").onclick=e=>{const b=e.target.closest("[data-code]");if(b)applyCode(+b.dataset.code);};$("#pkCancel").onclick=()=>$("#stDlg").close();
+$("#opOk").onclick=applyDetails;$("#opSkip").onclick=()=>$("#opDlg").close();$("#opL").addEventListener("keydown",e=>{if(e.key==="Enter")applyDetails();});
 $("#asOk").onclick=applyAssign;$("#asCancel").onclick=()=>$("#asDlg").close();
 $("#cfOk").onclick=()=>{const d=$("#cfDlg"),f=d._res;d._res=null;d.close();if(f)f(true);};$("#cfCancel").onclick=()=>$("#cfDlg").close();
 $("#cfDlg").addEventListener("close",()=>{const d=$("#cfDlg");if(d._res){const f=d._res;d._res=null;f(false);}});
-["#stDlg","#asDlg","#cfDlg"].forEach(i=>$(i).addEventListener("click",e=>{if(e.target===$(i))$(i).close();}));
+["#stDlg","#asDlg","#cfDlg","#opDlg"].forEach(i=>$(i).addEventListener("click",e=>{if(e.target===$(i))$(i).close();}));
 $("#hSample").onclick=makeSample;
 ["#cq"].forEach(i=>$(i).oninput=renderCodes);["#cc","#ct"].forEach(i=>$(i).onchange=renderCodes);
 $("#cc").innerHTML=`<option value="">All categories</option>`+CAT_ORDER.map(c=>`<option value="${c}">${catLabel(c)}</option>`).join("");
